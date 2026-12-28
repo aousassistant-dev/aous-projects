@@ -136,6 +136,19 @@
 
   .empty { color: var(--ink-2); font-size: 14px; margin: 18px 0 0; }
   footer { margin-top: 30px; padding-top: 16px; border-top: 1px solid var(--hairline); color: var(--ink-3); font-size: 12px; }
+
+  .refresh { margin-top: 26px; padding-top: 18px; border-top: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+  .refresh-btn { min-height: 46px; padding: 0 26px; border-radius: 999px; border: 1px solid var(--teal); background: rgba(62, 195, 188, 0.14); color: #eafaf8; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
+  .refresh-btn:hover:not(:disabled) { background: rgba(62, 195, 188, 0.24); }
+  .refresh-btn:disabled { opacity: 0.6; cursor: default; }
+  .refresh-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  .review-link { display: inline-flex; align-items: center; min-height: 44px; padding: 0 18px; border-radius: 999px; border: 1px solid rgba(244, 238, 242, 0.24); color: var(--ink); font-size: 13.5px; text-decoration: none; }
+  .review-link:hover { border-color: var(--teal); color: #eafaf8; }
+  .review-link:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+  .refresh-status { margin: 0; font-size: 13px; color: var(--ink-2); min-height: 1.2em; }
+  .refresh-status.ok { color: var(--teal); }
+  .refresh-status.err { color: #f3a6ae; }
+  .reviewed { margin: 0; font-size: 12.5px; color: var(--ink-3); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
   @media (min-width: 760px) {
@@ -164,6 +177,13 @@
 
   <main id="list" aria-live="polite"></main>
   <p class="empty" id="empty" hidden></p>
+
+  <section class="refresh" aria-label="تحديث البيانات">
+    <button id="refresh" class="refresh-btn" type="button">تحديث</button>
+    <p class="refresh-status" id="refresh-status" role="status"></p>
+    <a class="review-link" id="review-link" href="https://t.me/instinct_telegram_bot?text=%D8%B1%D8%A7%D8%AC%D8%B9%20%D8%A7%D9%84%D9%84%D9%88%D8%AD%D8%A9" target="_blank" rel="noopener" hidden>راجع اللوحة مع المساعد في تيليجرام</a>
+    <p class="reviewed">آخر مراجعة من المساعد: <span id="reviewed">لم تتم بعد</span></p>
+  </section>
 
   <footer>
     <span id="foot">آخر تحديث للبيانات: 28 ديسمبر 2026.</span>
@@ -279,16 +299,118 @@
     }).then(function (res) { if (!res.ok) throw new Error("save " + res.status); return true; });
   }
 
+  var QUEUE_KEY = "aous-projects-queue";
+  var inflight = [];
+
+  function readQueue() {
+    try {
+      var raw = localStorage.getItem(QUEUE_KEY);
+      var parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) { return []; }
+  }
+
+  function writeQueue(items) {
+    try { localStorage.setItem(QUEUE_KEY, JSON.stringify(items)); } catch (e) { /* storage blocked */ }
+  }
+
+  function enqueue(id, props) {
+    var items = readQueue().filter(function (item) { return item.id !== id; });
+    items.push({ id: id, props: props });
+    writeQueue(items);
+  }
+
+  function loadMeta() {
+    if (!isConfigured()) return Promise.resolve(null);
+    var url = SUPABASE_URL + "/rest/v1/meta?select=key,value&key=eq.assistant_reviewed";
+    return fetch(url, { headers: headers(), cache: "no-store" })
+      .then(function (res) { if (!res.ok) throw new Error("meta " + res.status); return res.json(); })
+      .then(function (rows) {
+        if (!Array.isArray(rows)) return null;
+        var row = rows[0];
+        return row && row.value ? String(row.value) : "";
+      });
+  }
+
+  function applyMeta(value) {
+    var el2 = document.getElementById("reviewed");
+    if (!el2) return;
+    el2.textContent = value && String(value).trim() ? String(value).trim() : "لم تتم بعد";
+  }
+
+  function strictRows() {
+    if (!isConfigured()) return Promise.reject(new Error("not configured"));
+    var url = SUPABASE_URL + "/rest/v1/" + TABLE + "?select=*&order=pos.asc";
+    return fetch(url, { headers: headers(), cache: "no-store" })
+      .then(function (res) { if (!res.ok) throw new Error("load " + res.status); return res.json(); })
+      .then(function (rows) { if (!Array.isArray(rows) || !rows.length) throw new Error("empty"); return rows; });
+  }
+
+  function clockNow() {
+    var d = new Date();
+    return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+
+  function setRefreshStatus(text, kind) {
+    var el3 = document.getElementById("refresh-status");
+    if (!el3) return;
+    el3.textContent = text;
+    el3.className = "refresh-status" + (kind ? " " + kind : "");
+  }
+
+  function refreshNow() {
+    var button = document.getElementById("refresh");
+    if (!button) return;
+    button.disabled = true;
+    setRefreshStatus("جاري التحديث…", "");
+
+    var settle = Promise.allSettled(inflight.slice());
+    settle.then(function () {
+      var queue = readQueue();
+      var chain = Promise.resolve();
+      queue.forEach(function (item) {
+        chain = chain.then(function () { return saveRemote(item.id, item.props); });
+      });
+      return chain.then(function () {
+        writeQueue([]);
+        return strictRows();
+      }).then(function (rows) {
+        return loadMeta().then(function (metaValue) {
+          start(rows);
+          writeCache(state.rows);
+          if (metaValue !== null) applyMeta(metaValue);
+          setOffline(false);
+          setRefreshStatus("تم التحديث " + clockNow(), "ok");
+          var link = document.getElementById("review-link");
+          if (link) link.hidden = false;
+        });
+      });
+    }).catch(function () {
+      setRefreshStatus("ما قدرنا نتأكد من التحديث. تحقق من الاتصال وحاول مرة ثانية.", "err");
+      setOffline(true);
+    }).then(function () {
+      button.disabled = false;
+    });
+  }
+
   function commit(id, props) {
     var row = state.rows.find(function (r) { return r.id === id; });
     if (!row) return;
     Object.keys(props).forEach(function (k) { row[k] = props[k]; });
     writeCache(state.rows);
     render();
-    saveRemote(id, props).then(function () {
+    var job = saveRemote(id, props).then(function () {
       setOffline(false);
+      var queued = readQueue().filter(function (item) { return item.id !== id; });
+      writeQueue(queued);
     }).catch(function () {
+      enqueue(id, props);
       setOffline(true);
+    });
+    inflight.push(job);
+    job.then(function () {
+      var at = inflight.indexOf(job);
+      if (at >= 0) inflight.splice(at, 1);
     });
   }
 
@@ -491,6 +613,11 @@
   function boot() {
     var cached = readCache();
     if (cached) start(cached);
+
+    var refreshButton = document.getElementById("refresh");
+    if (refreshButton) refreshButton.addEventListener("click", refreshNow);
+
+    loadMeta().then(function (value) { if (value !== null) applyMeta(value); });
 
     loadRemote().then(function (rows) {
       if (rows) {
