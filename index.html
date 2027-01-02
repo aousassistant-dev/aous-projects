@@ -333,33 +333,6 @@
       });
   }
 
-  function saveMeta(value) {
-    if (!isConfigured()) return Promise.reject(new Error("not configured"));
-    var url = SUPABASE_URL + "/rest/v1/meta?key=eq.assistant_reviewed";
-    return fetch(url, {
-      method: "PATCH",
-      headers: headers({ "Content-Type": "application/json", Prefer: "return=representation" }),
-      body: JSON.stringify({ value: value })
-    }).then(function (res) { if (!res.ok) throw new Error("meta save " + res.status); return res.json(); })
-      .then(function (rows) {
-        if (!Array.isArray(rows) || rows.length !== 1 || rows[0].key !== "assistant_reviewed" || String(rows[0].value) !== value) {
-          throw new Error("meta save not verified");
-        }
-        return true;
-      });
-  }
-
-  function reviewStampNow() {
-    var now = new Date();
-    var date = new Intl.DateTimeFormat("ar", {
-      day: "numeric", month: "long", year: "numeric", numberingSystem: "latn", timeZone: "Asia/Jerusalem"
-    }).format(now);
-    var time = new Intl.DateTimeFormat("en-GB", {
-      hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Asia/Jerusalem"
-    }).format(now);
-    return date + "، " + time;
-  }
-
   var reviewDate = "";
 
   function renderReviewDate() {
@@ -415,19 +388,12 @@
         writeQueue([]);
         return strictRows();
       }).then(function (rows) {
-        var stamp = reviewStampNow();
-        return saveMeta(stamp).then(function () {
-          return loadMeta().then(function (metaValue) {
-            if (metaValue !== stamp) throw new Error("meta read-back mismatch");
-            start(rows);
-            writeCache(state.rows);
-            applyMeta(metaValue);
-            setOffline(false);
-            setRefreshStatus("تم التحديث " + clockNow(), "ok");
-            var link = document.getElementById("review-link");
-            if (link) link.hidden = false;
-          });
-        });
+        start(rows);
+        writeCache(state.rows);
+        setOffline(false);
+        setRefreshStatus("آخر تحديث " + clockNow(), "ok");
+        var link = document.getElementById("review-link");
+        if (link) link.hidden = false;
       });
     }).catch(function () {
       setRefreshStatus("ما قدرنا نتأكد من التحديث. تحقق من الاتصال وحاول مرة ثانية.", "err");
